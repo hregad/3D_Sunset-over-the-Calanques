@@ -4,20 +4,6 @@ A lightweight 3D web viewer that recreates an autumn sunset over the Calanques o
 
 ![Sunset over the Calanques — 3D view](preview.webp)
 
-## Demo / Run locally
-
-This is a static project (no build step). Because the viewer fetches local assets (`.npy`, textures, JSON), serve it over HTTP (not `file://`):
-
-```bash
-# from the project folder
-python -m http.server 8000
-# then open http://localhost:8000/
-```
-
-You can also host it on any static host (GitHub Pages, Netlify, Cloudflare Pages, etc.).
-
-Optional: `?data=<url>` sets a custom data prefix (default: `./assets/`).
-
 ## Project structure
 
 ```text
