@@ -1,0 +1,25 @@
+{
+  "scene": "calanques",
+  "name": "Calanques de Marseille",
+  "bbox": [
+    5.3,
+    43.12,
+    5.58,
+    43.33
+  ],
+  "width": 1008,
+  "height": 756,
+  "min_elev": -3.832444906234741,
+  "max_elev": 641.8333740234375,
+  "px_size_x_deg": 0.0002777777777777778,
+  "px_size_y_deg": -0.0002777777777777778,
+  "crs": "EPSG:4326",
+  "dem_source": "copernicus",
+  "sat_uv_rect": [
+    0.0,
+    0.0,
+    1.0,
+    1.0
+  ],
+  "sat_source": "esri"
+}

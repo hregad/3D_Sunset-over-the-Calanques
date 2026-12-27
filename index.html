@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calanques de Marseille — relief 3D</title>
+<!--
+  Sunset over the Calanques — lightweight 3D viewer (Marseille Calanques)
+  Author: Hugo Regad (https://hugoregad.com)
+  License: GPL-3.0 — see LICENSE. Data sources keep their own licenses.
+
+  Usage: open index.html via a local/static server (fetch required for assets).
+  Option: ?data=<url>  data prefix (default ./assets/).
+
+  Sources: elevation Copernicus GLO-30 (ESA), imagery Esri World Imagery,
+           real-time sun position (SunCalc), 3D rendering (Three.js).
+-->
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; background:#10151c; }
+  #c { position:fixed; inset:0; }
+  /* badge titre discret */
+  #tag { position:fixed; left:14px; bottom:12px; color:#cfd8e3; font:600 12px/1.35
+         system-ui, sans-serif; letter-spacing:.06em; text-shadow:0 1px 4px #000a;
+         pointer-events:none; user-select:none; }
+  #tag small { display:block; font-weight:400; color:#93a1b3; letter-spacing:.02em; }
+  /* infobulle sources "i" */
+  #info { position:fixed; right:12px; bottom:12px; width:22px; height:22px; border-radius:50%;
+          background:#1d2530cc; border:1px solid #3a4656; color:#9fb0c3; cursor:help;
+          font:italic 700 12px/20px Georgia, serif; text-align:center; user-select:none; z-index:5; }
+  #info:hover { color:#e8eef5; border-color:#5aa9ff; }
+  #src { position:fixed; right:12px; bottom:42px; width:min(320px, 78vw); display:none;
+         background:#141a22f2; border:1px solid #3a4656; border-radius:10px; padding:12px 14px;
+         color:#b9c6d4; font:11px/1.6 system-ui, sans-serif; z-index:5;
+         box-shadow:0 8px 28px #0009; }
+  #src b { color:#e8eef5; font-size:12px; }
+  #src a { color:#6db3ff; text-decoration:none; }
+  #src a:hover { text-decoration:underline; }
+  #src .sep { border-top:1px solid #2a3442; margin:7px 0; }
+</style>
+</head>
+<body>
+<div id="c"></div>
+<div id="tag">CALANQUES DE MARSEILLE<small>relief 3D — glisser pour orbiter, molette pour zoomer</small></div>
+<div id="info" title="Sources des données">i</div>
+<div id="src">
+  <b>Sources</b>
+  <div class="sep"></div>
+  <b>Relief</b> — Copernicus DEM GLO-30, 30 m/pixel, programme spatial européen
+  <a href="https://spacedata.copernicus.eu" target="_blank" rel="noopener">Copernicus / ESA</a>
+  (licence ouvert CC-BUS-IA-1.0). Mer masquée au trait de côte du DEM (seuil 2 m).
+  <div class="sep"></div>
+  <b>Imagerie</b> — <a href="https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer" target="_blank" rel="noopener">Esri World Imagery</a>
+  : mosaïque satellite/aviation ~0,3 à 1 m/pixel (sources Maxar, Kompsat,
+  orthophotos locales), © Esri et contributeurs, usage non commercial sous attribution.
+  <div class="sep"></div>
+  <b>Soleil</b> — course calculee pour une <b>fin de septembre</b> (equinoxe :
+  coucher a l'ouest, ~19h30) a l'heure du visiteur, Marseille 43.22 N / 5.47 E,
+  avec <a href="https://github.com/mourner/suncalc" target="_blank" rel="noopener">SunCalc</a> ;
+  la nuit venue, la scene bascule en heure doree (soleil a ras de l'horizon).
+  <div class="sep"></div>
+  <b>Moteur</b> — <a href="https://threejs.org" target="_blank" rel="noopener">three.js</a>
+  (MIT) : terrain texturé, houle, oiseaux, nuages et brume volumétrique simulés.
+  Produit avec le Studio 3D cartographique.
+</div>
+
+<script type="importmap">
+{ "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+
+/* prefixe des donnees : ?data=... ou ./assets/ par defaut */
+const BASE = new URLSearchParams(location.search).get("data") || "./assets/";
+
+const box = document.getElementById("c");
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.6;
+box.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1a2129);
+scene.fog = new THREE.FogExp2(0x39434e, 0.0);       // pilote par la brume legeres
+
+const camera = new THREE.PerspectiveCamera(38, 1, 0.05, 400);
+camera.up.set(0, 0, 1);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.enablePan = false;
+controls.minDistance = 5;
+controls.maxDistance = 40;
+controls.maxPolarAngle = Math.PI * 0.49;
+controls.autoRotate = true;                          // rotation douce au repos
+controls.autoRotateSpeed = 0.35;
+let idleTimer = null;
+controls.addEventListener("start", () => {
+  controls.autoRotate = false;
+  clearTimeout(idleTimer);
+});
+controls.addEventListener("end", () => {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { controls.autoRotate = true; }, 8000);
+});
+
+/* lumiere : soleil du soir rasant. Valeur initiale = fin de septembre a
+   Marseille (27 sept : azimut compas ~264 deg, ouest ; elevation ~5 deg a
+   19h). La position est ensuite RECALCULEE par SunCalc sur le 27 septembre
+   avec l'heure courante du visiteur (voir plus bas), avec repli "heure
+   doree" quand le soleil est sous l'horizon.
+   Convention interne : az=0 -> sud (-Y), az=90 -> est (+X) ; ici az=276. */
+const sunDir = new THREE.Vector3(Math.sin(276 * Math.PI/180) * Math.cos(5 * Math.PI/180),
+                                 -Math.cos(276 * Math.PI/180) * Math.cos(5 * Math.PI/180),
+                                 Math.sin(5 * Math.PI/180));
+const sun = new THREE.DirectionalLight(0xff9d5c, 4.2);
+sun.position.copy(sunDir).multiplyScalar(60);
+scene.add(sun, sun.target);
+scene.add(new THREE.HemisphereLight(0x8f86b4, 0x3c322a, 1.25));
+
+/* dome ciel crepusculaire : zenith bleu-nuit -> horizon chaud, + halo orange
+   colle a l'horizon autour du soleil (le "backdrop" sunset de la scene) */
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: { uSunDir: { value: sunDir.clone() } },
+  vertexShader: `varying vec3 vDir;
+    void main() { vDir = position;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform vec3 uSunDir; varying vec3 vDir;
+    void main() {
+      vec3 d = normalize(vDir);
+      float h = clamp(d.z, -1.0, 1.0);
+      /* degradé vertical (valeurs LINEAIRES, le tone mapping ACES les
+       remonte) : bleu-nuit profond -> prune -> braise a l'horizon */
+      vec3 zen = vec3(0.006, 0.010, 0.032);
+      vec3 mid = vec3(0.028, 0.020, 0.052);
+      vec3 hor = vec3(0.105, 0.042, 0.034);
+      vec3 col = mix(mix(hor, mid, smoothstep(0.00, 0.16, h)),
+                     zen, smoothstep(0.10, 0.55, h));
+      /* halo chaud : large (poussiere) + serre (autour du disque) */
+      float sa = max(dot(d, normalize(uSunDir)), 0.0);
+      float glow = pow(sa, 5.0) * 0.5 + pow(sa, 40.0) * 1.4;
+      float band = exp(-abs(h) * 5.0);          /* le halo reste pres de l'horizon */
+      col += vec3(1.00, 0.34, 0.11) * glow * (0.25 + 0.75 * band);
+      /* sous l'horizon : penombre bleu-gris foncee (la "mer" du fond).
+         Indispensable : dans les vues plongeantes, tout le fond est sous
+         l'horizon — il ne doit pas rester chaud. */
+      col = mix(col, vec3(0.010, 0.013, 0.022), smoothstep(0.0, -0.22, h));
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+});
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(320, 32, 24), skyMat));
+
+/* sprite solaire : disque chaud + halo, alimente les rais de soleil */
+function makeGlowTexture() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d");
+  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0.0, "rgba(255,244,224,1)");
+  grad.addColorStop(0.18, "rgba(255,208,150,0.9)");
+  grad.addColorStop(0.45, "rgba(255,160,90,0.28)");
+  grad.addColorStop(1.0, "rgba(255,140,70,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const sunSprite = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: makeGlowTexture(), blending: THREE.AdditiveBlending,
+  depthWrite: false, transparent: true, fog: false,
+  /* depthTest desactive : le disque reste entier meme quand un relief
+     passe devant (le soleil est toujours visible "en fond") */
+  depthTest: false,
+}));
+/* teinte en HDR (> 1) : le disque depasse le seuil du bloom et brule
+   franchement dans le halo du ciel */
+sunSprite.material.color.setRGB(2.4, 1.8, 1.35);
+sunSprite.renderOrder = -10;          // dessine derriere nuages/eau transparents
+sunSprite.scale.set(10, 10, 1);
+sunSprite.position.copy(sunDir).multiplyScalar(140);
+scene.add(sunSprite);
+
+/* ---------------- soleil : course calculee pour une fin de septembre ----
+   La date est FIXEE au 27 septembre (equinoxe d'automne : le soleil se
+   couche a l'OUEST, azimut ~269 deg, coucher ~19h30 a Marseille) ; seule
+   l'HEURE du visiteur est prise en compte, donc la course du soleil
+   (azimut + elevation) se deroule jour after jour comme un soir de fin
+   septembre. SunCalc mesure l'azimut depuis le SUD vers l'OUEST ; notre
+   convention interne veut az=0 -> sud (-Y), az=90 -> est (+X) : d'ou
+   az_int = 360 - az_suncalc (verifie vecteur par vecteur).
+   Sous l'horizon (nuit), on retombe sur l'heure doree : azimut du
+   coucher, soleil releve a 1.5 deg pour garder la scene habitable.
+   Repli statique (valeurs initiales) si le CDN est inaccessible. */
+const SUN_SITE = { lat: 43.2159, lng: 5.4733 };
+const SUN_MONTH_DAY = { month: 8, day: 27 };     // 27 septembre (month 0-based)
+const SUN_COL_LOW  = new THREE.Color(0xff9d5c);   // horizon : braise
+const SUN_COL_HIGH = new THREE.Color(0xffe9d2);   // soleil haut : chaud neutre
+function updateSun() {
+  if (!window.SunCalc) return;
+  /* heure courante reportee sur le 27 septembre */
+  const now = new Date();
+  const day = new Date(now.getFullYear(), SUN_MONTH_DAY.month, SUN_MONTH_DAY.day,
+                       now.getHours(), now.getMinutes(), now.getSeconds());
+  const p = SunCalc.getPosition(day, SUN_SITE.lat, SUN_SITE.lng);
+  let azDeg = p.azimuth * 180 / Math.PI;
+  let elDeg = p.altitude * 180 / Math.PI;
+  if (elDeg < 1.5) {
+    /* nuit / soleil trop bas : heure doree au azimut du dernier
+       lever (avant midi) ou coucher (apres midi), releve a 1.5 deg */
+    const t = SunCalc.getTimes(day, SUN_SITE.lat, SUN_SITE.lng);
+    const noon = (t.sunrise.getTime() + t.sunset.getTime()) / 2;
+    const ref = now.getTime() < noon ? t.sunrise : t.sunset;
+    const pr = SunCalc.getPosition(ref, SUN_SITE.lat, SUN_SITE.lng);
+    azDeg = pr.azimuth * 180 / Math.PI;
+    elDeg = 1.5;
+  }
+  const az = (360 - azDeg) * Math.PI / 180;       // convention interne
+  const el = elDeg * Math.PI / 180;
+  sunDir.set(Math.sin(az) * Math.cos(el),
+             -Math.cos(az) * Math.cos(el),
+             Math.sin(el));
+  sun.position.copy(sunDir).multiplyScalar(60);
+  sunSprite.position.copy(sunDir).multiplyScalar(140);
+  skyMat.uniforms.uSunDir.value.copy(sunDir);
+  /* couleur et energie selon l'elevation : plus bas = plus braise */
+  const w = THREE.MathUtils.clamp((elDeg - 4) / 26, 0, 1);
+  sun.color.lerpColors(SUN_COL_LOW, SUN_COL_HIGH, w);
+  sun.intensity = 4.2 + w * 0.8;
+}
+{
+  const sc = document.createElement("script");
+  sc.src = "https://unpkg.com/suncalc@1.9.0/suncalc.js";
+  sc.onload = () => { updateSun(); setInterval(updateSun, 60000); };
+  document.head.appendChild(sc);       // echec silencieux : valeurs initiales conservees
+}
+
+/* post-traitement : rais de soleil (flou radial vers le soleil) + bloom.
+   Chaine en LINEAR HDR (RenderPass -> ShaderPass -> OutputPass) ; les seuils
+   sont en linear. Repris du Studio 3D (valides par A/B). */
+const GodrayShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    sunPos: { value: new THREE.Vector2(0.5, 0.5) },
+    strength: { value: 0.0 },
+    seed: { value: 0.0 },
+  },
+  vertexShader: `varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform sampler2D tDiffuse;
+    uniform vec2 sunPos; uniform float strength; uniform float seed; varying vec2 vUv;
+    /* hash de Hoskins : bien plus uniforme que sin(dot(...)) qui laissait
+       un motif quadrille bas frequence dans le jitter du godray */
+    float hash(vec2 p) {
+      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+      p3 += dot(p3, p3.yzx + 33.33);
+      return fract((p3.x + p3.y) * p3.z);
+    }
+    void main() {
+      vec4 base = texture2D(tDiffuse, vUv);
+      if (strength < 0.004) { gl_FragColor = base; return; }
+      const int N = 64;
+      vec2 toSun = sunPos - vUv;
+      float dSun = length(toSun);
+      float fade = smoothstep(2.2, 0.35, dSun);
+      /* jitter : hash per pixel + seed -> dithering temporel (le grain se
+         noie d'une frame a l'autre, plus de motif fixe visible) */
+      vec2 fp = gl_FragCoord.xy + seed;
+      vec2 jitter = (vec2(hash(fp), hash(fp.yx + 7.31)) - 0.5) / float(N);
+      vec2 uvp = vUv + jitter * toSun;
+      vec2 dir = toSun * 1.05 / float(N);
+      vec3 acc = vec3(0.0);
+      float illum = 1.0;
+      for (int i = 0; i < N; i++) {
+        uvp += dir;
+        vec3 s = texture2D(tDiffuse, clamp(uvp, 0.0, 1.0)).rgb;
+        float l = max(s.r, max(s.g, s.b));
+        acc += s * smoothstep(1.4, 2.6, l) * illum;
+        illum *= 0.92;
+      }
+      gl_FragColor = vec4(base.rgb + acc * strength * fade * 0.45, base.a);
+    }`,
+};
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const godrayPass = new ShaderPass(GodrayShader);
+composer.addPass(godrayPass);
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.28, 0.5, 0.85);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+/* ---------------- brume volumetrique legere par hauteur ----------------
+   meme principe que le Studio live : densite ~ exp(-z/H), plancher au niveau
+   de la mer ; ici dose au minimum (atmosphere a peine perceptible). */
+const fogU = {
+  uFogH: { value: 3.0 }, uFogBase: { value: 0.0 }, uFogK: { value: 0.9 },
+  uFogSunDir: { value: new THREE.Vector3(0, 0, 1) },
+  uFogSunTint: { value: new THREE.Color(1.0, 0.82, 0.62) },
+};
+const timeU = { value: 0 };
+function patchFog(mat) {
+  mat.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, fogU);
+    sh.vertexShader = sh.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vWp;")
+      .replace("#include <begin_vertex>",
+               "#include <begin_vertex>\nvWp = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;");
+    sh.fragmentShader = sh.fragmentShader
+      .replace("#include <common>",
+        `#include <common>
+        varying vec3 vWp;
+        uniform float uFogH, uFogBase, uFogK;
+        uniform vec3 uFogSunDir, uFogSunTint;`)
+      .replace("#include <fog_fragment>",
+        `#ifdef USE_FOG
+          float hf = exp( -max( vWp.z - uFogBase, 0.0 ) / uFogH );
+          float ff = clamp( 1.0 - exp( -fogDensity * uFogK * hf * vFogDepth ), 0.0, 1.0 );
+          float sa = pow( max( dot( normalize( vViewPosition ), uFogSunDir ), 0.0 ), 4.0 );
+          vec3 fc = mix( fogColor * 0.55, uFogSunTint * 0.6, 0.30 * sa );
+          gl_FragColor.rgb = mix( gl_FragColor.rgb, fc, ff );
+        #endif`);
+  };
+}
+
+/* ---------------- donnees ---------------- */
+function parseNpy(buf) {
+  const dv = new DataView(buf);
+  const hlen = dv.getUint8(6) === 1 ? 10 + dv.getUint16(8, true) : 12 + dv.getUint32(8, true);
+  const head = new TextDecoder().decode(new Uint8Array(buf, 10, hlen - 10));
+  const sh = head.match(/'shape':\s*\(\s*(\d+),\s*(\d+)/);
+  return { rows: +sh[1], cols: +sh[2], data: new Float32Array(buf.slice(hlen)) };
+}
+
+const [npyBuf, meta] = await Promise.all([
+  fetch(BASE + "dem.npy").then(r => r.arrayBuffer()),
+  fetch(BASE + "meta.json").then(r => r.json()),
+]);
+const { rows, cols, data } = parseNpy(npyBuf);
+const minE = meta.min_elev ?? 0;
+const latMid = (meta.bbox[1] + meta.bbox[3]) / 2;
+const realW = (meta.bbox[2] - meta.bbox[0]) * 111320 * Math.cos(latMid * Math.PI / 180);
+const realH = (meta.bbox[3] - meta.bbox[1]) * 110574;
+const W = 10, H = W * realH / realW, m2w = W / realW;
+
+const stride = Math.max(1, Math.ceil(Math.max(rows, cols) / 400));
+const nr = Math.floor((rows - 1) / stride) + 1;
+const nc = Math.floor((cols - 1) / stride) + 1;
+const pos = new Float32Array(nr * nc * 3);
+const uv = new Float32Array(nr * nc * 2);
+let zTop = 0.01;
+for (let i = 0; i < nr; i++) {
+  const r = i * stride;
+  for (let j = 0; j < nc; j++) {
+    const k = i * nc + j;
+    let e = data[r * cols + j * stride];
+    if (!isFinite(e)) e = minE;
+    pos[k * 3]     = (j / (nc - 1) - 0.5) * W;
+    pos[k * 3 + 1] = (0.5 - i / (nr - 1)) * H;
+    pos[k * 3 + 2] = (e - minE) * m2w;
+    uv[k * 2]     = j / (nc - 1);
+    uv[k * 2 + 1] = 1 - i / (nr - 1);
+    zTop = Math.max(zTop, pos[k * 3 + 2]);
+  }
+}
+const idx = [];
+for (let i = 0; i < nr - 1; i++)
+  for (let j = 0; j < nc - 1; j++) {
+    const a = i * nc + j, b = a + 1, c = a + nc, d = c + 1;
+    idx.push(a, c, b, b, c, d);
+  }
+const geo = new THREE.BufferGeometry();
+geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+geo.setIndex(idx);
+geo.computeVertexNormals();
+const tex = await new THREE.TextureLoader().loadAsync(BASE + "satellite_hq.jpg");
+tex.colorSpace = THREE.SRGBColorSpace;
+tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+const tMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.94 });
+patchFog(tMat);
+scene.add(new THREE.Mesh(geo, tMat));
+
+/* ---------------- mer : nappe au niveau 0 m, vaguelettes le long du rivage ----
+   Pas de houle directionnelle : la nappe est quasi calme. Les seules vagues
+   animees sont de petites vaguelettes cote (bandes sinusoïdales dosees par
+   shore_dist.png : 0 au trait de cote -> 255 au large) + un micro-defilement
+   circulaire des normales (scintillement sans direction privilegiee). */
+const waterNormals = await new THREE.TextureLoader()
+  .loadAsync(BASE + "waternormals.jpg");   // texture d'exemples three.js (MIT), servie en local (CORS)
+waterNormals.wrapS = waterNormals.wrapT = THREE.RepeatWrapping;
+waterNormals.repeat.set(7, 5);
+
+const shoreDist = await new THREE.TextureLoader()
+  .loadAsync(BASE + "shore_dist.png");     // distance au rivage (0 = cote, 255 = loin)
+shoreDist.wrapS = shoreDist.wrapT = THREE.ClampToEdgeWrapping;
+
+const water = new THREE.Mesh(
+  new THREE.PlaneGeometry(1, 1, 96, 96),
+  new THREE.MeshPhysicalMaterial({
+    color: 0x1a4560, roughness: 0.35, metalness: 0.0,
+    /* specularIntensity reduit : le prolongeement specular du soleil rasant
+       reste discret au lieu de bruler un giant blob blanc sur la nappe */
+    specularIntensity: 0.35,
+    transparent: true, opacity: 1.0,   // opaque : masque la mer artefactee de la texture ESRI
+    normalMap: waterNormals,
+    normalScale: new THREE.Vector2(0.3, 0.3),
+  }));
+scene.add(water);
+const wMat = water.material;
+patchFog(wMat);
+wMat.onBeforeCompile = ((inner) => (sh) => {
+  inner(sh);
+  sh.uniforms.uTime = timeU;
+  sh.uniforms.uShoreDist = { value: shoreDist };
+  /* varying UV dedie (le vUv standard depend du canal de map active) */
+  sh.vertexShader = sh.vertexShader
+    .replace("#include <common>", "#include <common>\nvarying vec2 vUvw;")
+    .replace("#include <begin_vertex>", "#include <begin_vertex>\nvUvw = uv;");
+  sh.fragmentShader = sh.fragmentShader
+    .replace("#include <common>",
+      `#include <common>
+       uniform float uTime;
+       uniform sampler2D uShoreDist;
+       varying vec2 vUvw;`)
+    .replace("#include <fog_fragment>",
+      `#include <fog_fragment>
+       /* vaguelettes de rivage : bandes fines qui roulent vers la terre,
+          dosees par la distance au trait de côte (rien au large) */
+       float sd = texture2D( uShoreDist, vUvw ).r;              // 0 cote -> 1 loin
+       float prox = 1.0 - smoothstep( 0.0, 0.16, sd );          // lisiere cotiere elargie
+       float ph = sd * 260.0 + uTime * 2.2;
+       float rip = sin( ph ) * 0.6 + sin( ph * 1.7 + 1.3 ) * 0.4;
+       float foam = prox * smoothstep( 0.1, 1.0, rip );
+       gl_FragColor.rgb += vec3( 0.16, 0.18, 0.20 ) * foam;
+       /* eclat chaud du soleil couchant sur les rides pres du rivage */
+       gl_FragColor.rgb += vec3( 0.14, 0.08, 0.04 ) * prox * max( rip, 0.0 );`);
+})(wMat.onBeforeCompile);
+
+new THREE.TextureLoader().load(BASE + "shore_mask.png", t => {
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  wMat.alphaMap = t;
+  wMat.needsUpdate = true;
+});
+/* niveau marin reel = 0 m d'altitude (le DEM porte la mer plate a 0, pas
+   sous le niveau). La nappe se pose au-dessus du fond + l'amplitude max des
+   vagues sommet (0,007) pour que le terrain ne transperce jamais les creux. */
+const zSea = (0.0 - minE) * m2w + 0.015;
+water.position.z = zSea;
+water.scale.set(W * 1.001, H * 1.001, 1);
+fogU.uFogBase.value = (0.0 - minE) * m2w;   // plancher de brume = niveau de la mer
+
+/* ---------------- mouettes : ailes effilees recourbees, primaires sombres --
+   Geometrie par sections le long de l'envergure (+Y) : corde qui se resserre,
+   flèche vers l'arriere et dihedral qui remonte -> vraie silhouette de
+   mouette. Battement par rotation.x (pivot = axe de vol). */
+const birdMat = new THREE.MeshBasicMaterial({ color: 0xdde3ea, side: THREE.DoubleSide });
+const tipMat  = new THREE.MeshBasicMaterial({ color: 0x4a525c, side: THREE.DoubleSide });
+
+/* demi-aile droite effilee : 4 triangles, bord de fuite fusé, bout pointe
+   et rebordé vers l'arriere (silhouette lisse de mouette, sans denticules) */
+function halfWingGeos() {
+  const rLE = [ 0.045, 0.015, 0.004], rTE = [-0.045, 0.010, 0.004];   //racine
+  const mLE = [ 0.018, 0.100, 0.022], mTE = [-0.042, 0.095, 0.018];   //mi-envergure
+  const tip = [-0.038, 0.190, 0.060];                                 //bout pointe
+  const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+  const bLE = mix(mLE, tip, 0.6), bTE = mix(mTE, tip, 0.6);           // separation primaires
+  const inner = [...rLE, ...rTE, ...mLE,  ...rTE, ...mTE, ...mLE,
+                 ...mLE, ...mTE, ...bTE,  ...mLE, ...bTE, ...bLE];
+  const outer = [...bLE, ...bTE, ...tip];
+  const mk = (a) => { const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(a), 3));
+    return g; };
+  return { innerGeo: mk(inner), tipGeo: mk(outer) };
+}
+const { innerGeo: wingInGeo, tipGeo: wingTipGeo } = halfWingGeos();
+/* corps : losange effilé (bec avant +X, queue -X) */
+const bodyGeo = (() => {
+  const nose = [0.065, 0, 0.004], tail = [-0.078, 0, 0.007],
+        L = [-0.005, 0.013, 0.004], R = [-0.005, -0.013, 0.004], D = [-0.005, 0, -0.004];
+  const pos = [...nose, ...L, ...R,  ...nose, ...R, ...tail,
+               ...tail, ...L, ...D,  ...tail, ...D, ...R];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos), 3));
+  return g;
+})();
+
+const birds = [];
+for (let i = 0; i < 6; i++) {
+  const g = new THREE.Group();
+  for (const s of [1, -1]) {
+    const wing = new THREE.Group();
+    const wi = new THREE.Mesh(wingInGeo, birdMat);
+    const wt = new THREE.Mesh(wingTipGeo, tipMat);
+    wing.add(wi, wt);
+    if (s < 0) wing.scale.y = -1;
+    wing.position.z = 0.006;
+    g.add(wing);
+    if (s > 0) g.userData.wl = wing; else g.userData.wr = wing;
+  }
+  g.add(new THREE.Mesh(bodyGeo, birdMat));
+  g.userData = {
+    wl: g.userData.wl, wr: g.userData.wr,
+    r: 2.6 + Math.random() * 3.4,          // rayon du cercle de vol
+    cx: (Math.random() - 0.5) * 4,         // centre
+    cy: (Math.random() - 0.5) * 3,
+    z: zTop * (0.55 + Math.random() * 0.5) + 0.35,
+    ph: Math.random() * Math.PI * 2,       // phase angulaire
+    sp: 0.10 + Math.random() * 0.08,       // vitesse angulaire
+    fp: 5 + Math.random() * 4,             // vitesse de battage
+    s: 0.45 + Math.random() * 0.38,        // taille
+  };
+  scene.add(g);
+  birds.push(g);
+}
+
+/* ---------------- nuages : cumulus a fond plat, emboiles, teints chalu ---------------- */
+function cloudTexture() {
+  const c = document.createElement("canvas");
+  c.width = 512; c.height = 256;
+  const g = c.getContext("2d");
+  const blob = (x, y, r, col) => {
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, col);
+    gr.addColorStop(1, col.replace(/[\d.]+\)$/, "0)"));
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 512, 256);
+  };
+  /* 1. base plane : une ligne de blobs serres (le "fond plat" du cumulus) */
+  const baseY = 172;
+  for (let i = 0; i < 16; i++) {
+    const x = 66 + Math.random() * 380;
+    blob(x, baseY - Math.random() * 10, 24 + Math.random() * 26,
+         "rgba(214,204,214,0.055)");
+  }
+  /* 2. bourrelets : des piles de blobs qui montent et grossissent vers le haut */
+  for (let k = 0; k < 5; k++) {
+    const cx = 100 + Math.random() * 320;
+    const humps = 3 + Math.floor(Math.random() * 3);
+    for (let j = 0; j < humps; j++) {
+      const x = cx + (Math.random() - 0.5) * 80;
+      const y = baseY - 12 - j * (13 + Math.random() * 11);
+      const r = 26 + Math.random() * 26 - j * 2.5;
+      blob(x, y, r, "rgba(238,234,240,0.05)");
+    }
+  }
+  /* 3. cimes eclairees : legers voiles chauds la ou le couchant tape */
+  for (let i = 0; i < 22; i++) {
+    const x = 80 + Math.random() * 352;
+    const y = 66 + Math.random() * 56;
+    blob(x, y, 18 + Math.random() * 30, "rgba(255,208,168,0.045)");
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const cloudTex = cloudTexture();
+const clouds = [];
+for (let i = 0; i < 5; i++) {
+  const m = new THREE.SpriteMaterial({
+    map: cloudTex, transparent: true, depthWrite: false, fog: false,
+    opacity: 0.18 + Math.random() * 0.14,
+  });
+  /* legere variation de teinte d'un nuage a l'autre (brume froide / braise) */
+  const warm = Math.random();
+  m.color.setRGB(1.0, 0.94 + 0.05 * warm, 0.92 + 0.06 * (1 - warm));
+  const s = new THREE.Sprite(m);
+  s.scale.set(4.5 + Math.random() * 3.5, 1.9 + Math.random() * 1.3, 1);
+  s.position.set((Math.random() - 0.5) * W * 1.6,
+                 (Math.random() - 0.5) * H * 1.2,
+                 zTop * 1.5 + 0.8 + Math.random() * 1.2);
+  s.userData = {
+    vx: 0.22 + Math.random() * 0.18,        // derive vers l'est (le meme vent
+                                            // que le defilement de l'eau)
+    ph: Math.random() * Math.PI * 2,
+    z0: s.position.z,
+  };   // derive lente vers l'est, ~45 s pour traverser
+  scene.add(s);
+  clouds.push(s);
+}
+
+/* ---------------- cadrage + boucle ---------------- */
+controls.target.set(0, 0, 1.0);
+camera.position.set(11.2, 3.4, 3.1);  // de l'est, ras : face au soleil couchant (ouest)
+fogU.uFogH.value = Math.max(0.04, zTop * 0.9);
+scene.fog.density = 0.011;                 // brume tres legeres
+scene.fog.color.setHex(0x46525f);
+scene.background.setHex(0x232b34);
+
+function resize() {
+  const w = box.clientWidth, h = box.clientHeight;
+  renderer.setSize(w, h);
+  composer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(box);
+resize();
+
+const clock = new THREE.Clock();
+const _sunNdc = new THREE.Vector3();
+(function loop() {
+  requestAnimationFrame(loop);
+  const t = clock.getElapsedTime();
+  timeU.value = t;
+  controls.update();
+
+  /* direction solaire en espace vue pour la brume */
+  fogU.uFogSunDir.value.copy(sunDir).transformDirection(camera.matrixWorldInverse);
+
+  /* mer : micro-defilement des normales — terme LINEAIRE vers l'est (le
+     meme vent que les nuages) + petite derive circulaire (scintillement) */
+  waterNormals.offset.x = Math.cos(t * 0.05) * 0.15 + t * 0.005;
+  waterNormals.offset.y = Math.sin(t * 0.05) * 0.15;
+
+  /* soleil : position ecran pour les rais ; desactives derriere la camera */
+  _sunNdc.copy(sunSprite.position).project(camera);
+  const behind = _sunNdc.z > 1.0;
+  sunSprite.visible = !behind;
+  godrayPass.uniforms.sunPos.value.set(
+    Math.min(Math.max((_sunNdc.x + 1) / 2, -0.35), 1.35),
+    Math.min(Math.max((_sunNdc.y + 1) / 2, -0.35), 1.35));
+  godrayPass.uniforms.strength.value = behind ? 0 : 0.28;
+  /* seed changeant : dithering temporel du godray (anti-motif fixe) */
+  godrayPass.uniforms.seed.value = (t * 37.0) % 512.0;
+
+  /* oiseaux : cercle + orientation + battage d'ailes */
+  for (const b of birds) {
+    const u = b.userData;
+    const a = u.ph + t * u.sp;
+    b.position.set(u.cx + Math.cos(a) * u.r, u.cy + Math.sin(a) * u.r,
+                   u.z + Math.sin(t * 0.5 + u.ph) * 0.08);
+    b.rotation.z = a + Math.PI / 2;                 // tangente au cercle
+    const flap = Math.sin(t * u.fp + u.ph) * 0.55;
+    u.wl.rotation.x = flap;
+    u.wr.rotation.x = -flap;
+    b.scale.setScalar(u.s);
+  }
+  /* nuages : derive lente + ondulement vertical a peine perceptible */
+  const dt = Math.min(t - (loop.last ?? t), 0.05);
+  loop.last = t;
+  for (const c of clouds) {
+    c.position.x += c.userData.vx * dt;
+    c.position.z = c.userData.z0 + Math.sin(t * 0.11 + c.userData.ph) * 0.12;
+    if (c.position.x > W * 0.9) c.position.x = -W * 0.9;
+  }
+  composer.render();
+  window.__v = { clouds, birds, scene, camera, renderer, composer, godrayPass, water, sunSprite, controls };   // debug
+})();
+
+/* infobulle sources */
+const infoBtn = document.getElementById("info"), srcBox = document.getElementById("src");
+infoBtn.addEventListener("click", () => {
+  srcBox.style.display = srcBox.style.display === "block" ? "none" : "block";
+});
+document.addEventListener("click", (e) => {
+  if (!srcBox.contains(e.target) && e.target !== infoBtn) srcBox.style.display = "none";
+});
+</script>
+</body>
+</html>
